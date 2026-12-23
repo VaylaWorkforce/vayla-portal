@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Vayla Workforce Portal</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f7f8;color:#132b36;font:16px/1.5 system-ui,sans-serif}
+header{background:#0b6b72;color:#fff;padding:16px;display:flex;justify-content:space-between;align-items:center}
+main{max-width:860px;margin:auto;padding:16px}
+input,textarea,select{width:100%;padding:10px;margin:4px 0;font:inherit;border:1px solid #bcd0d5;border-radius:6px}
+button{font:inherit;padding:9px 14px;margin:4px 4px 4px 0;border:0;border-radius:6px;background:#0b6b72;color:#fff;cursor:pointer}
+header button{background:#fff;color:#0b6b72}
+article,form{background:#fff;border:1px solid #cfdde1;border-radius:8px;padding:14px;margin:10px 0}
+p{margin:4px 0;white-space:pre-wrap}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><strong>Vayla Workforce Portal</strong><button id="out" hidden>Log out</button></header>
+<main>
+<p id="msg" role="status"></p>
+<form id="login" hidden>
+ <label>Company email<input id="email" type="email" required></label>
+ <button>Email me a login link</button>
+</form>
+<section id="app" hidden>
+ <input id="q" type="search" placeholder="Search health system, MSP or facility">
+ <div id="list"></div>
+</section>
+<section id="owner" hidden>
+ <h2>Add or edit a client</h2>
+ <form id="cf"><div id="fields"></div>
+  <label>Coversheet (PDF)<input id="pdf" type="file" accept="application/pdf"></label>
+  <button>Save client</button><button type="reset">Clear</button>
+ </form>
+ <h2>Recruiters</h2>
+ <form id="rf"><input id="remail" type="email" placeholder="Recruiter email" required><button>Add or restore access</button></form>
+ <div id="people"></div>
+</section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+// Paste your publishable key between the quotes. NEVER use the secret key here.
+const URL_="https://xttkyywuapxrmnonjoyg.supabase.co";
+const KEY="sb_publishable_Mbkw-MJ77TzuAU-HSjZJpA_4DfLktPA";
+const db=supabase.createClient(URL_,KEY);
+const $=id=>document.getElementById(id);
+const F={msp:"VMS/MSP",health_system:"Health system",facility:"Facility",nbo:"NBO",fee:"VMS/MSP fee",submission_process:"Submission process",timesheet_process:"Timesheet process",poc:"Point of contact",requirements:"Requirements (BLS, license, experience)",other_info:"Questions and other information"};
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>$("msg").textContent=t;
+let clients=[],me,editId=null;
+
+$("fields").innerHTML=Object.entries(F).map(([k,v])=>`<label>${v}<textarea rows="1" id="f_${k}" ${k==="msp"||k==="health_system"?"required":""}></textarea></label>`).join("");
+
+async function start(){
+ const {data:{session}}=await db.auth.getSession();
+ if(!session){$("login").hidden=false;return}
+ $("out").hidden=false;$("login").hidden=true;
+ const email=session.user.email.toLowerCase();
+ const {data}=await db.from("members").select("*").eq("email",email).maybeSingle();
+ // Only the owner can read the members table; recruiters get no row
+ me=data;
+ const {data:ok}=await db.rpc("is_member");
+ if(!ok){say("You do not have access. Please ask the portal owner.");return}
+ $("app").hidden=false;await load();
+ if(me?.role==="owner"){$("owner").hidden=false;await people()}
+}
+async function load(){
+ const {data,error}=await db.from("clients").select("*").order("health_system");
+ if(error)return say(error.message);
+ clients=data;show();
+}
+function show(){
+ const q=$("q").value.toLowerCase();
+ $("list").innerHTML=clients.filter(c=>(c.health_system+" "+c.msp+" "+(c.facility||"")).toLowerCase().includes(q)).map(c=>`<article><h3>${esc(c.health_system)} (${esc(c.msp)})</h3>`+
+ Object.entries(F).slice(2).filter(([k])=>c[k]).map(([k,v])=>`<p><b>${v}:</b> ${esc(c[k])}</p>`).join("")+
+ `<p>Updated ${new Date(c.updated_at).toLocaleDateString()}</p>`+
+ (c.coversheet_path?`<button data-pdf="${esc(c.coversheet_path)}">Download coversheet</button>`:"")+
+ (me?.role==="owner"?`<button data-edit="${c.id}">Edit</button>`:"")+"</article>").join("")||"<p>No records found.</p>";
+}
+async function people(){
+ const {data}=await db.from("members").select("*").order("email");
+ $("people").innerHTML=(data||[]).filter(m=>m.role!=="owner").map(m=>`<p>${esc(m.email)} ${m.active?`<button data-off="${esc(m.email)}">Remove access</button>`:"(removed)"}</p>`).join("");
+}
+$("login").onsubmit=async e=>{
+ e.preventDefault();
+ const {error}=await db.auth.signInWithOtp({email:$("email").value.trim(),options:{emailRedirectTo:location.origin}});
+ say(error?error.message:"Check your email and open the login link on this device.");
+};
+$("out").onclick=async()=>{await db.auth.signOut();location.reload()};
+$("q").oninput=show;
+document.onclick=async e=>{
+ const d=e.target.dataset;
+ if(d.pdf){const {data,error}=await db.storage.from("forms").createSignedUrl(d.pdf,60,{download:true});if(error)say(error.message);else location.href=data.signedUrl}
+ if(d.edit){const c=clients.find(x=>x.id==d.edit);editId=c.id;for(const k in F)$("f_"+k).value=c[k]||"";$("cf").scrollIntoView()}
+ if(d.off){const {error}=await db.from("members").update({active:false}).eq("email",d.off);say(error?error.message:"Access removed.");people()}
+};
+$("cf").onreset=()=>editId=null;
+$("cf").onsubmit=async e=>{
+ e.preventDefault();
+ const row={updated_at:new Date().toISOString()};
+ for(const k in F)row[k]=$("f_"+k).value.trim();
+ const file=$("pdf").files[0];
+ if(file){
+  const path=crypto.randomUUID()+".pdf";
+  const {error}=await db.storage.from("forms").upload(path,file,{contentType:"application/pdf"});
+  if(error)return say(error.message);
+  row.coversheet_path=path;
+ }
+ const {error}=await (editId?db.from("clients").update(row).eq("id",editId):db.from("clients").insert(row));
+ if(error)return say(error.message);
+ $("cf").reset();say("Saved.");load();
+};
+$("rf").onsubmit=async e=>{
+ e.preventDefault();
+ const {error}=await db.from("members").upsert({email:$("remail").value.trim().toLowerCase(),active:true});
+ say(error?error.message:"Access given.");$("rf").reset();people();
+};
+start();
+db.auth.onAuthStateChange(ev=>{if(ev==="SIGNED_IN"&&$("app").hidden)setTimeout(start,0)});
+</script>
+</body>
+</html>
